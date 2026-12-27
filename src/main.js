@@ -27,6 +27,9 @@ import {
   planDrugMerge,
   planDrugSync,
   planResourceMerge,
+  checkImportSafety,
+  carryOverPaperSize,
+  drugIdentityKey,
   planSiteMerge,
   planPaperFromHistoryMerge,
 } from './lib/merge.js';
@@ -1166,6 +1169,29 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
       ? `資料: 今のExcelに記載がなくなった資料を${resourcesToPrune.length}件削除します(アップロード済みPDFは対象外)\n`
       : '') +
     `この内容で採用医薬品リストを更新しますか?`;
+
+  // 削除・アーカイブが多すぎるときは、通常の確認だけでは進めないようにする(誤取込の防止)。
+  const keptIdsForSafety = new Set(drugs.filter((d) => !d.archived && !drugPlan.toArchive.some((a) => a.id === d.id)).map((d) => d.id));
+  const safety = checkImportSafety({
+    pruneCount: resourcesToPrune.length,
+    prunableTotal: resources.filter((r) => keptIdsForSafety.has(r.drugId) && !r.storagePath).length,
+    archiveCount: drugPlan.toArchive.length,
+    activeDrugTotal: drugs.filter((d) => !d.archived).length,
+  });
+  if (safety.blocked) {
+    const phrase = '削除して取り込む';
+    const answer = window.prompt(
+      `取り込みを止めました。\n${safety.reasons.join('\n')}\n\n` +
+        `Excelの列の選び方やファイルが違っている可能性があります。` +
+        `「削除予定のデータだけ書き出す」で中身を確かめてください。\n\n` +
+        `確かめたうえでこのまま進める場合だけ、下の欄に「${phrase}」と入力してください。`,
+      '',
+    );
+    if (answer == null || answer.trim() !== phrase) {
+      showToast('取り込みを中止しました(データは変更していません)');
+      return;
+    }
+  }
   if (!window.confirm(confirmMsg)) return;
 
   const importBtn = document.getElementById('excelImportBtn');
@@ -1258,6 +1284,10 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
         });
       });
     });
+    // 作り直しになった資料にも、前の資料に入っていた用紙サイズを引き継ぐ。
+    const drugKeyById = new Map(drugs.map((d) => [d.id, drugIdentityKey(d)]));
+    newDrugIds.forEach((id, i) => drugKeyById.set(id, drugIdentityKey(drugPlan.toAdd[i])));
+    carryOverPaperSize(resourcesToAdd, resources, (id) => drugKeyById.get(id) || '');
     if (resourcesToAdd.length > 0) await addResourcesBatch(resourcesToAdd);
     if (resourcesToUpdate.length > 0) await updateResourcesBatch(resourcesToUpdate);
 

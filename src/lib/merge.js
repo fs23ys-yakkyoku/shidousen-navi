@@ -189,3 +189,92 @@ export function planPaperFromHistoryMerge(existingHistory, incomingHistory) {
   if (!Array.isArray(incomingHistory)) return [];
   return incomingHistory.filter((name) => name && !existingHistory.includes(name));
 }
+
+/* ---------------- Excel再取込の安全装置 ---------------- */
+
+// 削除(資料)・アーカイブ(薬)が多すぎる取込を止めるための判定。
+// 2026-12 に、保存したPDF以外の資料がほぼすべて「削除→同じ内容で追加」され、
+// 手入力した用紙サイズが消える事故があった。確認ダイアログには件数が出ていたが、
+// 見落としやすいため、件数が多いときは通常の確認では進めないようにする。
+// 上限: 件数が IMPORT_SAFETY_MIN_COUNT 以上、かつ全体の IMPORT_SAFETY_RATIO を超えたら止める。
+export const IMPORT_SAFETY_MIN_COUNT = 10;
+export const IMPORT_SAFETY_RATIO = 0.1;
+
+export function checkImportSafety({ pruneCount, prunableTotal, archiveCount, activeDrugTotal }) {
+  const reasons = [];
+  const over = (n, total) => n >= IMPORT_SAFETY_MIN_COUNT && n > total * IMPORT_SAFETY_RATIO;
+  if (over(pruneCount, prunableTotal)) {
+    reasons.push(`削除される資料が${pruneCount}件あります(対象になりうる資料${prunableTotal}件のうち)`);
+  }
+  if (over(archiveCount, activeDrugTotal)) {
+    reasons.push(`アーカイブされる薬が${archiveCount}件あります(一覧に出ている薬${activeDrugTotal}件のうち)`);
+  }
+  return { blocked: reasons.length > 0, reasons };
+}
+
+// 一致判定のためのURLの正規化(前後の空白、ホスト名の大小文字、http/https、
+// 末尾のスラッシュ、%エンコードの有無の違いを吸収する)。用紙サイズの引き継ぎ先を
+// 探すときだけ使い、通常の一致判定(resourceMatchKey)は変えない。
+export function normalizeUrlForMatch(url) {
+  const raw = String(url ?? '').trim();
+  if (!raw) return '';
+  let s = raw;
+  try {
+    s = decodeURI(raw);
+  } catch (e) {
+    s = raw;
+  }
+  try {
+    const u = new URL(s);
+    const path = u.pathname.replace(/\/+$/, '');
+    return `${u.hostname.toLowerCase().replace(/^www\./, '')}${path}${u.search}`;
+  } catch (e) {
+    return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+// Excel取込で新しく追加するWeb資料に、同じ薬(YJコード、なければ薬剤名)・同じURLの
+// 既存資料が持っていた用紙サイズ(paperSize)を引き継ぐ。
+// URLで見つからないときは、同じ薬・同じタイトル・同じ対象の資料を探す。
+// 候補の用紙サイズが1種類に決まるときだけ引き継ぐ(食い違うときは推測で埋めない)。
+//   toAdd:       追加予定の資料(drugIdはFirestoreの実ID)
+//   existing:    既存の資料すべて(削除予定のもの、アーカイブ済みの薬のものを含む)
+//   drugKeyOf:   drugId -> 'yj:xxxx' または 'name:xxxx' を返す関数
+// 戻り値: 引き継いだ件数。toAddの要素に paperSize を書き込む。
+export function carryOverPaperSize(toAdd, existing, drugKeyOf) {
+  const byUrl = new Map();
+  const byTitle = new Map();
+  const push = (map, key, size) => {
+    if (!map.has(key)) map.set(key, new Set());
+    map.get(key).add(size);
+  };
+  existing.forEach((e) => {
+    if (e.type === 'paper' || e.storagePath || !e.paperSize) return;
+    const dk = drugKeyOf(e.drugId);
+    if (!dk) return;
+    const nu = normalizeUrlForMatch(e.sourceUrl || e.url);
+    if (nu) push(byUrl, `${dk}|${nu}`, e.paperSize);
+    if (e.title) push(byTitle, `${dk}|${e.audience || ''}|${e.title}`, e.paperSize);
+  });
+  let count = 0;
+  toAdd.forEach((r) => {
+    if (r.type === 'paper' || r.paperSize) return;
+    const dk = drugKeyOf(r.drugId);
+    if (!dk) return;
+    const sizes =
+      byUrl.get(`${dk}|${normalizeUrlForMatch(r.url)}`) || byTitle.get(`${dk}|${r.audience || ''}|${r.title || ''}`);
+    if (sizes && sizes.size === 1) {
+      r.paperSize = [...sizes][0];
+      count += 1;
+    }
+  });
+  return count;
+}
+
+// 薬の同一性のキー(YJコード優先、なければ薬剤名)。
+export function drugIdentityKey(d) {
+  if (!d) return '';
+  if (d.yj) return `yj:${d.yj}`;
+  if (d.name) return `name:${d.name}`;
+  return '';
+}
