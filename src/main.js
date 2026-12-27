@@ -28,7 +28,7 @@ import {
   planDrugSync,
   planResourceMerge,
   checkImportSafety,
-  carryOverPaperSize,
+  carryOverEditedFields,
   drugIdentityKey,
   planSiteMerge,
   planPaperFromHistoryMerge,
@@ -864,6 +864,7 @@ excelFileInput.addEventListener('change', async (e) => {
       return;
     }
     excelState = { headers, rows, mapping: guessColumnMapping(headers), fileName: file.name };
+    hideSafetyBox();
     document.getElementById('excelFileLabel').textContent = `${file.name}(${rows.length}行)`;
     excelSummary.textContent = '';
     renderExcelMapping();
@@ -927,6 +928,7 @@ function renderExcelPreview() {
 document.getElementById('excelCancelBtn').addEventListener('click', () => {
   excelModal.classList.remove('open');
   excelState = null;
+  hideSafetyBox();
 });
 
 // Web資料は「種類+URL」だけで十分同じ資料かどうか区別できる。
@@ -1152,6 +1154,65 @@ document.getElementById('excelExportDeletedBtn').addEventListener('click', () =>
   );
 });
 
+/* ---------------- 取込の安全装置(画面表示) ---------------- */
+const SAFETY_PHRASE = '削除して取り込む';
+const SAFETY_EXAMPLE_LIMIT = 10;
+
+function safetySignature(drugPlan, resourcesToPrune) {
+  return `${excelState?.fileName || ''}|${excelState?.mapping.join(',') || ''}|${drugPlan.toArchive.length}|${resourcesToPrune.length}`;
+}
+
+function hideSafetyBox() {
+  const box = document.getElementById('excelSafetyBox');
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = '';
+  delete box.dataset.sig;
+}
+
+// 止めたときと同じ取込内容(ファイル・列の選び方・件数)で、決まった言葉が入力されているか
+function isSafetyOverrideConfirmed(drugPlan, resourcesToPrune) {
+  const box = document.getElementById('excelSafetyBox');
+  const input = document.getElementById('excelSafetyPhrase');
+  if (!box || box.hidden || !input) return false;
+  return box.dataset.sig === safetySignature(drugPlan, resourcesToPrune) && input.value.trim() === SAFETY_PHRASE;
+}
+
+function renderSafetyBox(safety, drugPlan, resourcesToPrune) {
+  const box = document.getElementById('excelSafetyBox');
+  if (!box) return;
+  const drugName = (id) => drugs.find((d) => d.id === id)?.name || '(不明な薬)';
+  const resLabel = (r) => {
+    const kind = r.type === 'paper' ? '紙資材' : 'Web';
+    const title = r.title || r.url || r.paperContact || '(タイトルなし)';
+    return `${drugName(r.drugId)}:${title}(${kind}${r.paperSize ? '・用紙' + r.paperSize : ''})`;
+  };
+  const list = (items) => items.map((t) => `<li>${escapeHtml(t)}</li>`).join('');
+  const more = (n) => (n > SAFETY_EXAMPLE_LIMIT ? `<p class="hint">ほか${n - SAFETY_EXAMPLE_LIMIT}件</p>` : '');
+  const sizedCount = resourcesToPrune.filter((r) => r.paperSize).length;
+  box.innerHTML = `
+    <p class="excel-safety-title">取り込みを止めました(データは変更していません)</p>
+    <ul>${list(safety.reasons)}</ul>
+    ${
+      resourcesToPrune.length > 0
+        ? `<p class="excel-safety-sub">削除される資料の例${sizedCount > 0 ? `(うち用紙サイズ入り${sizedCount}件)` : ''}</p>
+           <ul>${list(resourcesToPrune.slice(0, SAFETY_EXAMPLE_LIMIT).map(resLabel))}</ul>${more(resourcesToPrune.length)}`
+        : ''
+    }
+    ${
+      drugPlan.toArchive.length > 0
+        ? `<p class="excel-safety-sub">アーカイブされる薬の例</p>
+           <ul>${list(drugPlan.toArchive.slice(0, SAFETY_EXAMPLE_LIMIT).map((d) => d.name || '(名前なし)'))}</ul>${more(drugPlan.toArchive.length)}`
+        : ''
+    }
+    <p class="hint">Excelのファイルや列の選び方が違っている可能性があります。上の「アーカイブ/削除予定のデータだけ書き出す」で全件を確かめられます。</p>
+    <p class="hint">確かめたうえでこのまま進める場合だけ、下の欄に「${SAFETY_PHRASE}」と入力して、もう一度「この内容で取り込む」を押してください。</p>
+    <input type="text" id="excelSafetyPhrase" autocomplete="off" placeholder="${SAFETY_PHRASE}">`;
+  box.dataset.sig = safetySignature(drugPlan, resourcesToPrune);
+  box.hidden = false;
+  box.scrollIntoView({ block: 'nearest' });
+}
+
 document.getElementById('excelImportBtn').addEventListener('click', async () => {
   if (!excelState || !excelState.mapping.includes('name')) {
     showToast('薬剤名の列を選んでください');
@@ -1170,27 +1231,22 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
       : '') +
     `この内容で採用医薬品リストを更新しますか?`;
 
-  // 削除・アーカイブが多すぎるときは、通常の確認だけでは進めないようにする(誤取込の防止)。
-  const keptIdsForSafety = new Set(drugs.filter((d) => !d.archived && !drugPlan.toArchive.some((a) => a.id === d.id)).map((d) => d.id));
+  // 削除・アーカイブが多すぎるとき、またはExcelから資料が読み取れないのに資料を消そうと
+  // しているときは、取込を止めて件数と例を画面に出す。決まった言葉を入力したときだけ進める。
+  const keptIdsForSafety = new Set(
+    drugs.filter((d) => !d.archived && !drugPlan.toArchive.some((a) => a.id === d.id)).map((d) => d.id),
+  );
   const safety = checkImportSafety({
     pruneCount: resourcesToPrune.length,
     prunableTotal: resources.filter((r) => keptIdsForSafety.has(r.drugId) && !r.storagePath).length,
     archiveCount: drugPlan.toArchive.length,
     activeDrugTotal: drugs.filter((d) => !d.archived).length,
+    incomingResourceCount: incomingResources.length,
   });
-  if (safety.blocked) {
-    const phrase = '削除して取り込む';
-    const answer = window.prompt(
-      `取り込みを止めました。\n${safety.reasons.join('\n')}\n\n` +
-        `Excelの列の選び方やファイルが違っている可能性があります。` +
-        `「削除予定のデータだけ書き出す」で中身を確かめてください。\n\n` +
-        `確かめたうえでこのまま進める場合だけ、下の欄に「${phrase}」と入力してください。`,
-      '',
-    );
-    if (answer == null || answer.trim() !== phrase) {
-      showToast('取り込みを中止しました(データは変更していません)');
-      return;
-    }
+  if (safety.blocked && !isSafetyOverrideConfirmed(drugPlan, resourcesToPrune)) {
+    renderSafetyBox(safety, drugPlan, resourcesToPrune);
+    showToast('削除が多いため、取り込みを止めました(データは変更していません)');
+    return;
   }
   if (!window.confirm(confirmMsg)) return;
 
@@ -1284,10 +1340,11 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
         });
       });
     });
-    // 作り直しになった資料にも、前の資料に入っていた用紙サイズを引き継ぐ。
+    // 作り直しになった資料にも、前の資料で手入力した項目(用紙サイズ・要ログイン・お気に入り、
+    // 紙資材のタイトル・メモなど)を引き継ぐ。
     const drugKeyById = new Map(drugs.map((d) => [d.id, drugIdentityKey(d)]));
     newDrugIds.forEach((id, i) => drugKeyById.set(id, drugIdentityKey(drugPlan.toAdd[i])));
-    carryOverPaperSize(resourcesToAdd, resources, (id) => drugKeyById.get(id) || '');
+    carryOverEditedFields(resourcesToAdd, resources, (id) => drugKeyById.get(id) || '');
     if (resourcesToAdd.length > 0) await addResourcesBatch(resourcesToAdd);
     if (resourcesToUpdate.length > 0) await updateResourcesBatch(resourcesToUpdate);
 
@@ -1297,6 +1354,7 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
     if (resourcesToPrune.length > 0) await deleteResourcesBatch(resourcesToPrune.map((r) => r.id));
 
     excelModal.classList.remove('open');
+    hideSafetyBox();
     showToast(
       `採用医薬品リストを更新しました:追加${drugPlan.toAdd.length}件・更新${drugPlan.toUpdate.length}件・アーカイブ${drugPlan.toArchive.length}件、資料+${resourcesToAdd.length}件・更新${resourcesToUpdate.length}件・削除${resourcesToPrune.length}件`,
     );

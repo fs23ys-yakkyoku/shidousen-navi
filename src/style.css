@@ -444,3 +444,11 @@ main{max-width:1080px; margin:0 auto; padding:16px 28px 60px;}
 header{position:relative; overflow:hidden;}
 .empty-hero{position:relative;}
 #lockScreen .lock-card{position:relative; overflow:visible;}
+
+/* Excel取込の安全装置(削除が多いときに止めて件数と例を出す) */
+.excel-safety{margin-top:12px; padding:12px 14px; border:1.5px solid var(--danger); border-radius:10px; background:#FDF3F3; font-size:13px; line-height:1.6;}
+.excel-safety[hidden]{display:none;}
+.excel-safety-title{margin:0 0 6px; font-weight:700; color:var(--danger);}
+.excel-safety-sub{margin:10px 0 2px; font-weight:700;}
+.excel-safety ul{margin:0; padding-left:1.4em;}
+.excel-safety input{width:100%; box-sizing:border-box; margin-top:6px; padding:8px 10px; font-size:14px; border:1px solid var(--line, #ccc); border-radius:8px;}

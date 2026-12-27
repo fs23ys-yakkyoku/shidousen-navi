@@ -193,17 +193,24 @@ export function planPaperFromHistoryMerge(existingHistory, incomingHistory) {
 /* ---------------- Excel再取込の安全装置 ---------------- */
 
 // 削除(資料)・アーカイブ(薬)が多すぎる取込を止めるための判定。
-// 2026-12 に、保存したPDF以外の資料がほぼすべて「削除→同じ内容で追加」され、
-// 手入力した用紙サイズが消える事故があった。確認ダイアログには件数が出ていたが、
+// 2026-11 に、保存したPDF以外の資料がほぼすべて「削除→同じ内容で追加」され、
+// 手入力した用紙サイズが消える事故があった(資料の列を読まない取込で全部削除され、
+// 次の取込で全部追加し直されたと推測)。確認ダイアログには件数が出ていたが、
 // 見落としやすいため、件数が多いときは通常の確認では進めないようにする。
-// 上限: 件数が IMPORT_SAFETY_MIN_COUNT 以上、かつ全体の IMPORT_SAFETY_RATIO を超えたら止める。
+// 止める条件:
+//  - 件数が IMPORT_SAFETY_MIN_COUNT 以上、かつ全体の IMPORT_SAFETY_RATIO を超える
+//  - Excelから資料が1件も読み取れないのに、既存の資料を削除しようとしている
 export const IMPORT_SAFETY_MIN_COUNT = 10;
 export const IMPORT_SAFETY_RATIO = 0.1;
 
-export function checkImportSafety({ pruneCount, prunableTotal, archiveCount, activeDrugTotal }) {
+export function checkImportSafety({ pruneCount, prunableTotal, archiveCount, activeDrugTotal, incomingResourceCount }) {
   const reasons = [];
   const over = (n, total) => n >= IMPORT_SAFETY_MIN_COUNT && n > total * IMPORT_SAFETY_RATIO;
-  if (over(pruneCount, prunableTotal)) {
+  if (incomingResourceCount === 0 && pruneCount > 0) {
+    reasons.push(
+      `Excelから資料が1件も読み取れていません。このまま進めると、今ある資料${pruneCount}件が削除されます(資料の列が「使わない」になっていないか確かめてください)`,
+    );
+  } else if (over(pruneCount, prunableTotal)) {
     reasons.push(`削除される資料が${pruneCount}件あります(対象になりうる資料${prunableTotal}件のうち)`);
   }
   if (over(archiveCount, activeDrugTotal)) {
@@ -212,8 +219,8 @@ export function checkImportSafety({ pruneCount, prunableTotal, archiveCount, act
   return { blocked: reasons.length > 0, reasons };
 }
 
-// 一致判定のためのURLの正規化(前後の空白、ホスト名の大小文字、http/https、
-// 末尾のスラッシュ、%エンコードの有無の違いを吸収する)。用紙サイズの引き継ぎ先を
+// 一致判定のためのURLの正規化(前後の空白、ホスト名の大小文字、http/https、www、
+// 末尾のスラッシュ、%エンコードの有無の違いを吸収する)。手入力した内容の引き継ぎ先を
 // 探すときだけ使い、通常の一致判定(resourceMatchKey)は変えない。
 export function normalizeUrlForMatch(url) {
   const raw = String(url ?? '').trim();
@@ -233,40 +240,77 @@ export function normalizeUrlForMatch(url) {
   }
 }
 
-// Excel取込で新しく追加するWeb資料に、同じ薬(YJコード、なければ薬剤名)・同じURLの
-// 既存資料が持っていた用紙サイズ(paperSize)を引き継ぐ。
-// URLで見つからないときは、同じ薬・同じタイトル・同じ対象の資料を探す。
-// 候補の用紙サイズが1種類に決まるときだけ引き継ぐ(食い違うときは推測で埋めない)。
-//   toAdd:       追加予定の資料(drugIdはFirestoreの実ID)
-//   existing:    既存の資料すべて(削除予定のもの、アーカイブ済みの薬のものを含む)
-//   drugKeyOf:   drugId -> 'yj:xxxx' または 'name:xxxx' を返す関数
-// 戻り値: 引き継いだ件数。toAddの要素に paperSize を書き込む。
-export function carryOverPaperSize(toAdd, existing, drugKeyOf) {
-  const byUrl = new Map();
-  const byTitle = new Map();
-  const push = (map, key, size) => {
-    if (!map.has(key)) map.set(key, new Set());
-    map.get(key).add(size);
+// アプリで手入力・手直しした項目。Excelからは来ないので、資料を作り直すと消えてしまう。
+// Web資料のタイトル・メモは、取込のたびにExcelの内容で上書きする作りなので対象外。
+export const CARRY_OVER_FIELDS = {
+  web: ['paperSize', 'requiresLogin', 'favorite'],
+  paper: ['title', 'memo', 'paperFrom', 'favorite'],
+};
+
+// Excel取込で新しく追加する資料に、同じ薬(YJコード、なければ薬剤名)の既存資料
+// (削除予定のもの、アーカイブ済みの薬のものを含む)の手入力項目を引き継ぐ。
+//   Web資料: 同じURL(表記ゆれを吸収)。見つからなければ同じタイトル・同じ対象。
+//   紙資材:  同じ取り寄せ先URL・同じExcelのメモ(sourceMemo)。見つからなければ、
+//            同じ取り寄せ先URLの紙資材が1件だけのときそれ。
+// 候補が複数あって値(空欄を含む)が食い違う項目は、推測で埋めずに引き継がない。
+//   toAdd:     追加予定の資料(drugIdはFirestoreの実ID)。要素に直接書き込む。
+//   existing:  既存の資料すべて
+//   drugKeyOf: drugId -> 'yj:xxxx' または 'name:xxxx'
+// 戻り値: 1項目以上を引き継いだ資料の件数
+export function carryOverEditedFields(toAdd, existing, drugKeyOf) {
+  const index = new Map();
+  const push = (key, e) => {
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(e);
   };
   existing.forEach((e) => {
-    if (e.type === 'paper' || e.storagePath || !e.paperSize) return;
+    if (e.storagePath) return;
     const dk = drugKeyOf(e.drugId);
     if (!dk) return;
-    const nu = normalizeUrlForMatch(e.sourceUrl || e.url);
-    if (nu) push(byUrl, `${dk}|${nu}`, e.paperSize);
-    if (e.title) push(byTitle, `${dk}|${e.audience || ''}|${e.title}`, e.paperSize);
+    if (e.type === 'paper') {
+      const c = normalizeUrlForMatch(e.paperContact);
+      push(`p|${dk}|${c}|${e.sourceMemo ?? e.memo ?? ''}`, e);
+      push(`pc|${dk}|${c}`, e);
+    } else {
+      const nu = normalizeUrlForMatch(e.sourceUrl || e.url);
+      if (nu) push(`w|${dk}|${nu}`, e);
+      if (e.title) push(`wt|${dk}|${e.audience || ''}|${e.title}`, e);
+    }
   });
+
   let count = 0;
   toAdd.forEach((r) => {
-    if (r.type === 'paper' || r.paperSize) return;
     const dk = drugKeyOf(r.drugId);
     if (!dk) return;
-    const sizes =
-      byUrl.get(`${dk}|${normalizeUrlForMatch(r.url)}`) || byTitle.get(`${dk}|${r.audience || ''}|${r.title || ''}`);
-    if (sizes && sizes.size === 1) {
-      r.paperSize = [...sizes][0];
-      count += 1;
+    let candidates;
+    let fields;
+    if (r.type === 'paper') {
+      const c = normalizeUrlForMatch(r.paperContact);
+      candidates = index.get(`p|${dk}|${c}|${r.sourceMemo ?? r.memo ?? ''}`);
+      if (!candidates) {
+        const group = index.get(`pc|${dk}|${c}`);
+        if (group && group.length === 1) candidates = group;
+      }
+      fields = CARRY_OVER_FIELDS.paper;
+    } else {
+      candidates =
+        index.get(`w|${dk}|${normalizeUrlForMatch(r.url)}`) || index.get(`wt|${dk}|${r.audience || ''}|${r.title || ''}`);
+      fields = CARRY_OVER_FIELDS.web;
     }
+    if (!candidates || candidates.length === 0) return;
+    let changed = false;
+    fields.forEach((f) => {
+      // 候補どうしで値(空欄も含む)が1つにそろうときだけ引き継ぐ
+      const isEmpty = (v) => v === undefined || v === null || v === '' || v === false;
+      const values = new Set(candidates.map((e) => (isEmpty(e[f]) ? '' : e[f])));
+      if (values.size !== 1) return;
+      const v = [...values][0];
+      if (v === '') return;
+      if (r[f] === v) return;
+      r[f] = v;
+      changed = true;
+    });
+    if (changed) count += 1;
   });
   return count;
 }
