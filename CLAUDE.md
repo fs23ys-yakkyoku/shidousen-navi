@@ -24,5 +24,15 @@
 このルールの元は `fs23ys-yakkyoku/yoho-check-list` の `採用薬リストの更新ルール.md`。同じ内容を、採用薬リストを使う各リポジトリにも置いている。
 
 ### このアプリで気をつけること
-- 今の「採用医薬品リストの取込」（src/main.js の planExcelSync、src/lib/merge.js の planDrugSync）は、**取り込んだExcelにない薬を「アーカイブ」（一覧から隠す）にする**。在庫Excelを取り込むと、在庫0で一時的に載っていない薬まで隠れてしまい、上のルール2と合わない。
-- この取込の動きを変えるかどうかは、まだ決まっていない（2026-12-29 時点）。変える前にユーザーに確認する。
+- 採用医薬品リストの取込（src/main.js の planExcelSync、src/lib/merge.js の planDrugSync）は、2026-12-29 から**Excelにない薬を何も変えずに残す**（以前は自動で「アーカイブ」して一覧から隠していた）。Excelにない薬の資料も消さない。
+- Excelに載っている薬は追加・更新する。以前アーカイブ済みの薬がExcelに載れば、アーカイブを解除する。
+- 販売中止の薬は、利用者が薬の画面の「この薬を完全に削除」で消す（資料・保存したPDFも一緒に消える。元に戻せない）。
+
+### データの保存場所（どこに何があるか）
+| 何 | どこ |
+|---|---|
+| 薬の一覧・資料（URL・紙資材）・検索サイト・取り寄せ先の履歴 | Firebase の Firestore（drugs / resources / sites / history） |
+| アプリに保存したPDF | Firebase の Cloud Storage（資料の storagePath がその場所） |
+| 画面のプログラム | このリポジトリ（main に push すると GitHub Actions で GitHub Pages に公開） |
+| 手元の控え | メニュー「データのバックアップ」で書き出すJSON（PDFの中身は入らない） |
+- GitHub には薬のデータもPDFも入っていない。データはFirebaseだけにある。

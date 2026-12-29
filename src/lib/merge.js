@@ -68,10 +68,9 @@ export function planDrugMerge(existingDrugs, incomingDrugs) {
 // 採用医薬品リストの完全同期(Excel再取込用)。
 // マージ(追加のみ)とは異なり、最新の取込内容に薬剤一覧を合わせる:
 // 新規は追加、既存と一致するもの(YJコード優先、なければ薬剤名)は内容を最新の値に更新、
-// 取込内容に存在しない既存の薬は「アーカイブ」対象として返す(実際に削除はせず、一覧から
-// 隠すだけにする。資料・アップロード済みPDFも保持したままにし、完全な削除は別途、利用者が
-// アーカイブ一覧から手動で行う)。既にアーカイブ済みの薬は、今回も一致しなければそのまま
-// 変更なし(再度アーカイブ対象として扱い直さない)。一致した場合は自動的にアーカイブを解除する。
+// 取込内容に存在しない既存の薬は何も変えずに残す(notInExcel として件数だけ返す。2026-12-29 から
+// 自動アーカイブはしない)。以前アーカイブ済みの薬は、今回も一致しなければそのまま変更なし。
+// 一致した場合は自動的にアーカイブを解除する。
 export function planDrugSync(existingDrugs, incomingDrugs) {
   const toAdd = [];
   const toUpdate = []; // { id, fields }
@@ -134,14 +133,20 @@ export function planDrugSync(existingDrugs, incomingDrugs) {
     if (d.name) nameToAddIndex.set(d.name, idx);
   });
 
-  // 一致しなかった既存の薬のうち、まだアーカイブされていないものだけを今回新たに
-  // アーカイブする(既にアーカイブ済みの薬は、変更せずそのままにしておく)。
-  const toArchive = existingDrugs.filter((x) => !matchedExistingIds.has(x.id) && !x.archived);
+  // 一致しなかった既存の薬(今回のExcelに載っていない薬)は、何も変えずにそのまま残す。
+  // 在庫Excelには在庫0の薬が載らないため、「Excelにない=採用をやめた」ではない
+  // (採用薬リストの更新ルール・2026-12-29 ユーザー決定)。販売中止でなくなる薬は、
+  // 利用者が薬の画面の「この薬を完全に削除」で手動で消す。
+  // toArchive は互換のため空の配列のまま返す(取込で自動アーカイブはしない)。
+  const toArchive = [];
+  const notInExcel = existingDrugs.filter((x) => !matchedExistingIds.has(x.id) && !x.archived);
 
   return {
     toAdd,
     toUpdate,
     toArchive,
+    notInExcel,
+    matchedExistingIds,
     resolveIds(newIds) {
       const map = new Map(resolvedByImportedId);
       addIndexByImportedId.forEach((idx, importedId) => {

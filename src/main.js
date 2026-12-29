@@ -1005,17 +1005,17 @@ function groupPaperByKey(list) {
 function planExcelSync() {
   const { drugs: incomingDrugs, resources: incomingResources } = buildImportPlan(excelState.rows, excelState.mapping);
 
-  // 採用医薬品リストは「完全同期」:最新の取込内容に薬剤一覧を合わせる。
-  // ただし取込内容にない既存の薬は削除せず「アーカイブ」として一覧から隠すだけにする
-  // (資料・アップロード済みPDFはそのまま残し、完全な削除は利用者が手動で行う。詳細はplanDrugSyncを参照)。
+  // 採用医薬品リストの取込:Excelに載っている薬は追加・更新する。Excelにない既存の薬は何も変えずに残す
+  // (在庫Excelには在庫0の薬が載らないため。採用薬リストの更新ルール・2026-12-29。詳細はplanDrugSyncを参照)。
   const drugPlan = planDrugSync(drugs, incomingDrugs);
-  const archiveDrugIds = new Set(drugPlan.toArchive.map((d) => d.id));
 
-  // 資料側も完全同期する準備:薬が引き続きアクティブな場合でも、その薬についてExcelに
-  // 書かれていない資料(以前の取込バグなどで別の薬に紛れ込んだものを含む)は削除候補として数える。
-  // アーカイブされる薬・既にアーカイブ済みの薬の資料は対象外(何も変更しない)。
-  // ただしアプリ内にアップロードしたPDF(storagePathあり)はExcelから来たものではないため対象外。
-  const keptExistingDrugIds = new Set(drugs.filter((d) => !archiveDrugIds.has(d.id) && !d.archived).map((d) => d.id));
+  // 資料側の同期:今回のExcelに載っている薬についてだけ、Excelに書かれていない資料
+  // (以前の取込バグなどで別の薬に紛れ込んだものを含む)を削除候補として数える。
+  // Excelに載っていない薬・アーカイブ済みの薬の資料は対象外(何も変更しない)。
+  // アプリ内にアップロードしたPDF(storagePathあり)はExcelから来たものではないため対象外。
+  const keptExistingDrugIds = new Set(
+    drugs.filter((d) => drugPlan.matchedExistingIds.has(d.id) && !d.archived).map((d) => d.id),
+  );
   const drugIdMapPreview = drugPlan.resolveIds([]);
 
   // Web資料は種類+URLで一致判定(従来通り)。紙資材はURLが重複しうるため、
@@ -1135,22 +1135,22 @@ document.getElementById('excelExportDeletedBtn').addEventListener('click', () =>
     return;
   }
   const { drugPlan, resourcesToPrune } = planExcelSync();
-  if (drugPlan.toArchive.length === 0 && resourcesToPrune.length === 0) {
-    showToast('今回アーカイブされる薬・削除される資料はありません');
+  if (resourcesToPrune.length === 0) {
+    showToast('今回削除される資料はありません(Excelにない薬はそのまま残します)');
     return;
   }
   downloadJson(
     {
       exportedAt: new Date().toISOString(),
       note:
-        'この内容で取り込んだ場合の予定(実行前のプレビュー)。archivedDrugsは削除ではなくアーカイブ(一覧から非表示)されるだけで、資料・PDFは残ります。prunedResourcesは実際に削除されます(アップロード済みPDFは対象外)。',
-      archivedDrugs: drugPlan.toArchive,
+        'この内容で取り込んだ場合の予定(実行前のプレビュー)。prunedResourcesは実際に削除されます(アップロード済みPDFは対象外)。drugsNotInExcelは今回のExcelに載っていない薬で、何も変えずにそのまま残ります(参考)。',
       prunedResources: resourcesToPrune,
+      drugsNotInExcel: drugPlan.notInExcel,
     },
     'shidousen-navi-to-be-archived',
   );
   showToast(
-    `プレビューを書き出しました(アーカイブされる薬${drugPlan.toArchive.length}件・削除される資料${resourcesToPrune.length}件)`,
+    `プレビューを書き出しました(削除される資料${resourcesToPrune.length}件)`,
   );
 });
 
@@ -1205,7 +1205,7 @@ function renderSafetyBox(safety, drugPlan, resourcesToPrune) {
            <ul>${list(drugPlan.toArchive.slice(0, SAFETY_EXAMPLE_LIMIT).map((d) => d.name || '(名前なし)'))}</ul>${more(drugPlan.toArchive.length)}`
         : ''
     }
-    <p class="hint">Excelのファイルや列の選び方が違っている可能性があります。上の「アーカイブ/削除予定のデータだけ書き出す」で全件を確かめられます。</p>
+    <p class="hint">Excelのファイルや列の選び方が違っている可能性があります。上の「削除予定のデータだけ書き出す」で全件を確かめられます。</p>
     <p class="hint">確かめたうえでこのまま進める場合だけ、下の欄に「${SAFETY_PHRASE}」と入力して、もう一度「この内容で取り込む」を押してください。</p>
     <input type="text" id="excelSafetyPhrase" autocomplete="off" placeholder="${SAFETY_PHRASE}">`;
   box.dataset.sig = safetySignature(drugPlan, resourcesToPrune);
@@ -1221,10 +1221,10 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
   const { incomingResources, drugPlan, resourcesToPrune } = planExcelSync();
 
   const confirmMsg =
-    `薬剤: 追加${drugPlan.toAdd.length}件・更新${drugPlan.toUpdate.length}件・アーカイブ${drugPlan.toArchive.length}件\n` +
-    (drugPlan.toArchive.length > 0
-      ? `(アーカイブは削除ではありません。一覧から隠れるだけで、資料・アップロード済みPDFはそのまま残ります。\n` +
-        ` 再度Excelに載れば自動で元に戻ります。完全に削除したい場合は、メニューの「アーカイブ済みの薬」から手動で行ってください)\n`
+    `薬剤: 追加${drugPlan.toAdd.length}件・更新${drugPlan.toUpdate.length}件\n` +
+    (drugPlan.notInExcel.length > 0
+      ? `(今回のExcelに載っていない薬${drugPlan.notInExcel.length}件は、在庫0で一時的に載っていないだけのことがあるので、そのまま残します。\n` +
+        ` 販売中止でなくなった薬は、その薬の画面の「この薬を完全に削除」で消してください)\n`
       : '') +
     (resourcesToPrune.length > 0
       ? `資料: 今のExcelに記載がなくなった資料を${resourcesToPrune.length}件削除します(アップロード済みPDFは対象外)\n`
@@ -1234,7 +1234,7 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
   // 削除・アーカイブが多すぎるとき、またはExcelから資料が読み取れないのに資料を消そうと
   // しているときは、取込を止めて件数と例を画面に出す。決まった言葉を入力したときだけ進める。
   const keptIdsForSafety = new Set(
-    drugs.filter((d) => !d.archived && !drugPlan.toArchive.some((a) => a.id === d.id)).map((d) => d.id),
+    drugs.filter((d) => drugPlan.matchedExistingIds.has(d.id) && !d.archived).map((d) => d.id),
   );
   const safety = checkImportSafety({
     pruneCount: resourcesToPrune.length,
@@ -1258,8 +1258,7 @@ document.getElementById('excelImportBtn').addEventListener('click', async () => 
     if (drugPlan.toUpdate.length > 0) await updateDrugsBatch(drugPlan.toUpdate);
     const drugIdMap = drugPlan.resolveIds(newDrugIds);
 
-    // 今回のExcelに出てこなかった薬は、削除せず「アーカイブ」として一覧から隠すだけにする。
-    // 資料・アップロード済みPDFはそのまま残し、完全な削除は利用者が「アーカイブ済みの薬」から手動で行う。
+    // 今回のExcelに出てこなかった薬は何も変えない(toArchive は常に空。互換のため処理だけ残す)。
     if (drugPlan.toArchive.length > 0) {
       const archivedAt = new Date().toISOString();
       await updateDrugsBatch(drugPlan.toArchive.map((d) => ({ id: d.id, fields: { archived: true, archivedAt } })));
