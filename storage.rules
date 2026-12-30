@@ -2,15 +2,12 @@ rules_version = '2';
 
 // 指導せんナビ:資料のPDF保存用。Firestoreルールと同じ考え方で、
 // 認証済み・かつ許可されたメールアドレスの場合のみ読み書きを許可する。
-// 公開リポジトリなので、メールアドレスは書かない(OWNER_EMAIL_1 / OWNER_EMAIL_2 は仮の文字)。
-// 反映(firebase deploy)の直前に手元で本物に書き換え、反映後はコミットせずに元へ戻すこと。
-// 仮の文字のまま反映すると、本人もデータを開けなくなる。
 service firebase.storage {
   match /b/{bucket}/o {
     match /{allPaths=**} {
       allow read, write: if request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email in ['OWNER_EMAIL_1', 'OWNER_EMAIL_2'];
+        && request.auth.token.email in ['fs.23ys@gmail.com', 'fs.ph.work@gmail.com'];
     }
   }
 }
