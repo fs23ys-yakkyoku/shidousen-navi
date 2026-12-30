@@ -35,4 +35,5 @@
 | アプリに保存したPDF | Firebase の Cloud Storage（資料の storagePath がその場所） |
 | 画面のプログラム | このリポジトリ（main に push すると GitHub Actions で GitHub Pages に公開） |
 | 手元の控え | メニュー「データのバックアップ」で書き出すJSON（PDFの中身は入らない） |
+- `firestore.rules` と `storage.rules` のメールアドレスは仮の文字（OWNER_EMAIL_1／2）。公開リポジトリに本物は書かない。`firebase deploy` の前に手元で本物に書き換える。仮のまま反映すると、本人もデータを開けなくなる。
 - GitHub には薬のデータもPDFも入っていない。データはFirebaseだけにある。

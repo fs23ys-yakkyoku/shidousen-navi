@@ -5,12 +5,15 @@ rules_version = '2';
 // ここでは「認証済み、かつメールアドレスが許可リストに含まれること」を必須条件にする。
 // クライアントコード(GitHub Pagesで誰でも閲覧可能)を隠すことでは保護せず、
 // 実際のデータ保護はこのルールで行う。
+// 公開リポジトリなので、メールアドレスは書かない(OWNER_EMAIL_1 / OWNER_EMAIL_2 は仮の文字)。
+// 反映(firebase deploy)の直前に手元で本物に書き換え、反映後はコミットせずに元へ戻すこと。
+// 仮の文字のまま反映すると、本人もデータを開けなくなる。
 service cloud.firestore {
   match /databases/{database}/documents {
     function isOwner() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email in ['fs.23ys@gmail.com', 'fs.ph.work@gmail.com'];
+        && request.auth.token.email in ['OWNER_EMAIL_1', 'OWNER_EMAIL_2'];
     }
 
     match /{document=**} {

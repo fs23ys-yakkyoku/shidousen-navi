@@ -13,7 +13,7 @@ Firebase(Firestore)にデータを保存し、GitHub Pagesで静的サイトと�
 
 ### 1. Firebaseプロジェクトを作成する
 
-1. https://console.firebase.google.com/ を開き、Googleアカウント(`fs.23ys@gmail.com`)でログイン
+1. https://console.firebase.google.com/ を開き、自分のGoogleアカウントでログイン
 2. 「プロジェクトを追加」→ プロジェクト名を入力(例:`shidousen-navi`)→ 作成
    - Google アナリティクスは不要なら無効のままでOK
 3. 左メニュー「構築」→「Firestore Database」→「データベースを作成」
@@ -55,6 +55,8 @@ firebase login
 ```
 
 `.firebaserc` の `REPLACE_WITH_YOUR_FIREBASE_PROJECT_ID` を、手順1で作成したFirebaseプロジェクトのプロジェクトID(プロジェクト設定の「全般」タブで確認できます)に書き換えてから:
+
+**反映する前に**、`firestore.rules` と `storage.rules` の `OWNER_EMAIL_1` / `OWNER_EMAIL_2` を、手元だけで許可するメールアドレスに書き換えてください(このリポジトリは公開なので、アドレスは入れていません。仮の文字のまま反映すると、本人もデータを開けなくなります)。反映したら、コミットせずに元へ戻します。
 
 ```powershell
 firebase deploy --only firestore:rules
